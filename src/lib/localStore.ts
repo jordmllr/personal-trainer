@@ -8,6 +8,15 @@ function sortLogs(logs: TrainingLog[]): TrainingLog[] {
   return logs.sort((left, right) => right.loggedAt.localeCompare(left.loggedAt));
 }
 
+export function mergeLogs(
+  indexedDbLogs: TrainingLog[],
+  fallbackLogs: TrainingLog[],
+): TrainingLog[] {
+  const merged = new Map(fallbackLogs.map((log) => [log.id, log]));
+  for (const log of indexedDbLogs) merged.set(log.id, log);
+  return sortLogs([...merged.values()]);
+}
+
 function readFallbackLogs(): TrainingLog[] {
   try {
     return sortLogs(
@@ -36,12 +45,29 @@ export async function loadLogs(): Promise<TrainingLog[]> {
       return readFallbackLogs();
     }
     const database = await openDatabase();
-    return await new Promise((resolve, reject) => {
+    const stored = await new Promise<TrainingLog[]>((resolve, reject) => {
       const request = database.transaction(STORE).objectStore(STORE).getAll();
       request.onsuccess = () =>
-        resolve(sortLogs(request.result as TrainingLog[]));
+        resolve(request.result as TrainingLog[]);
       request.onerror = () => reject(request.error);
     });
+    const fallback = readFallbackLogs();
+    const merged = mergeLogs(stored, fallback);
+    if (fallback.length > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction(STORE, "readwrite");
+        const store = transaction.objectStore(STORE);
+        for (const log of merged) store.put(log);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+      });
+      try {
+        localStorage.removeItem(FALLBACK_KEY);
+      } catch {
+        return merged;
+      }
+    }
+    return merged;
   } catch {
     return readFallbackLogs();
   }

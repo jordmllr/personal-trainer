@@ -2,79 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { DEFAULT_USER, EXERCISES, INITIAL_PARTICLE_STATES, SEED_CAPACITIES } from "@/engine/defaultUserSeed.ts";
+import { DEFAULT_USER, EXERCISES } from "@/engine/defaultUserSeed.ts";
 import { allGoalReadiness } from "@/engine/dagPropagator.ts";
+import { inferCapacitiesFromLogs } from "@/engine/model.ts";
 import { estimateGoalArrivalDate, simulateFourteenDays, type GoalForecast, type TrainingLog } from "@/engine/scheduler.ts";
-import {
-  applyParticleImpulse,
-  effectiveParticleCapacities,
-  recoverParticleCloud,
-  summarizeParticles,
-  updateParticlePosterior,
-} from "@/engine/particleFilter.ts";
-import type { PhysiologyParticleCloud } from "@/engine/types.ts";
 import { loadLogs } from "@/lib/localStore";
-
-function cloneParticleCloud(cloud: PhysiologyParticleCloud): PhysiologyParticleCloud {
-  return {
-    base: cloud.base.slice(),
-    fitness: cloud.fitness.slice(),
-    fatigueChronic: cloud.fatigueChronic.slice(),
-    fatigueAcute: cloud.fatigueAcute.slice(),
-    k1: cloud.k1.slice(),
-    k2: cloud.k2.slice(),
-    tau1: cloud.tau1.slice(),
-    tau2: cloud.tau2.slice(),
-  };
-}
-
-function readinessFromLogs(logs: TrainingLog[]) {
-  const capacities = { ...SEED_CAPACITIES };
-  const clouds: Record<string, PhysiologyParticleCloud> = Object.fromEntries(
-    Object.entries(INITIAL_PARTICLE_STATES).map(([id, cloud]) => [
-      id,
-      cloneParticleCloud(cloud),
-    ]),
-  );
-  let previousTimestamp: number | undefined;
-  for (const log of [...logs].sort((left, right) => left.loggedAt.localeCompare(right.loggedAt))) {
-    const timestamp = Date.parse(log.loggedAt);
-    if (previousTimestamp !== undefined && Number.isFinite(timestamp)) {
-      const days = Math.max(0, (timestamp - previousTimestamp) / 86_400_000);
-      if (days > 0) {
-        for (const [id, cloud] of Object.entries(clouds)) {
-          clouds[id] = recoverParticleCloud(cloud, days);
-        }
-      }
-    }
-    if (Number.isFinite(timestamp)) previousTimestamp = timestamp;
-    const exercise = EXERCISES.find((item) => item.id === log.exerciseId);
-    if (!exercise) continue;
-    const nodeId = exercise.nodeId;
-    const cloud = clouds[nodeId];
-    cloud.base = updateParticlePosterior(
-      cloud.base,
-      (log.reps + log.rir * 0.5) / 10,
-      0.7,
-    );
-    clouds[nodeId] = applyParticleImpulse(
-      cloud,
-      Math.max(0.1, (log.reps + log.rir * 0.5) / 10),
-      exercise.stimulusWeight,
-      exercise.fatigueWeight,
-    );
-  }
-  const particles = Object.fromEntries(
-    Object.entries(clouds).map(([id, cloud]) => [
-      id,
-      effectiveParticleCapacities(cloud),
-    ]),
-  );
-  for (const [id, values] of Object.entries(particles)) {
-    capacities[id] = summarizeParticles(values).mean;
-  }
-  return { capacities, particles };
-}
 
 function Trajectory({ values }: { values: GoalForecast[] }) {
   const points = values
@@ -113,7 +45,10 @@ export default function TrainerDashboard() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const model = useMemo(() => readinessFromLogs(logs), [logs]);
+  const model = useMemo(
+    () => inferCapacitiesFromLogs(logs, asOf ?? undefined),
+    [logs, asOf],
+  );
   const goals = allGoalReadiness(model.capacities, model.particles);
   const primaryGoal = goals[0];
   const forecast = simulateFourteenDays(
